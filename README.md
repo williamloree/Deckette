@@ -33,6 +33,12 @@ Fermer la fenêtre la cache dans la zone de notification : le serveur continue. 
 
 Port 4650 par défaut ; s'il est pris, Deckette prend le suivant libre (jusqu'à 4660) et l'affiche. Port modifiable dans **Réglages**.
 
+## Actions
+
+Son (volume, muet, lecture/pause, suivant, précédent), Lancer/ouvrir (appli avec arguments, fichier, dossier, URL), Clavier (raccourci, taper un texte), **Dictée**, Commande, Fenêtres, Verrouiller, Aller à une page. Une action indisponible sur le système est grisée avec la raison.
+
+**Dictée** : sur le téléphone, le bouton ouvre une zone de texte avec le clavier ; touche 🎤 sur le clavier (dictée iOS ou Android), puis Envoyer : le texte est tapé dans la fenêtre active du PC (Entrée en plus si l'option est cochée dans l'éditeur). 2 000 caractères au plus ; le texte n'est ni conservé ni journalisé.
+
 ## Mode démo
 
 ```sh

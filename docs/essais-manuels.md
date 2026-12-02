@@ -41,6 +41,10 @@
 - [ ] Fenêtres : réduire, agrandir, fermer la fenêtre active ; premier plan par nom (`notepad`) ; afficher le bureau.
 - [ ] Verrouiller : la session se verrouille.
 - [ ] Page : le bouton change la page du téléphone.
+- [ ] Dictée depuis **iPhone** puis **Android** : Bloc-notes au premier plan sur le PC ; appui sur le bouton Dictée → le panneau s'ouvre et le clavier apparaît tout de suite ; 🎤, dire « Bonne journée ! », Envoyer → le texte s'écrit (accents compris), flash vert, panneau fermé.
+- [ ] Dictée avec l'option « Entrée après l'envoi » cochée : le curseur passe à la ligne suivante ; décochée : pas de retour à la ligne. Un texte sur deux lignes donne deux lignes.
+- [ ] Dictée de plus de 2 000 caractères (coller un long texte) : le champ s'arrête à 2 000 ; un envoi trafiqué de plus de 2 000 est refusé (flash rouge).
+- [ ] Annuler : rien n'est tapé, le texte est oublié (rouvrir le panneau : champ vide).
 
 ### Éditeur
 
