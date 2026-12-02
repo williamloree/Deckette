@@ -15,10 +15,11 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-single-instance = "2"
-tauri-plugin-autostart = "2"
 tauri-plugin-dialog = "2"
 tauri-plugin-opener = "2"
 tauri-plugin-clipboard-manager = "2"
+tauri-plugin-notification = "2"
+minisign-verify = "0.3"
 axum = { version = "0.8", features = ["ws"] }
 tokio = { version = "1", features = ["net", "sync", "time", "rt-multi-thread", "macros"] }
 serde = { version = "1", features = ["derive"] }
@@ -46,12 +47,14 @@ windows = { version = "0.62", features = [
   "Win32_System_ProcessStatus",
   "Win32_Graphics_Gdi",
   "Win32_Storage_Xps",
+  "Win32_System_Registry",
 ] }
 
 [target.'cfg(windows)'.dependencies.png]
 version = "0.18"
 
 [dev-dependencies]
+minisign = "0.10"
 tower = { version = "0.5", features = ["util"] }
 tokio = { version = "1", features = ["io-util"] }
 

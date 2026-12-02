@@ -1,5 +1,6 @@
 mod actions;
 mod auth;
+mod autostart;
 mod config;
 mod net;
 mod server;
@@ -80,13 +81,16 @@ fn get_config(s: State<'_, Arc<Shared>>) -> Config {
 
 #[tauri::command]
 fn save_pages(s: State<'_, Arc<Shared>>, pages: Vec<Page>) -> Result<(), String> {
-    let mut next = lock(&s.config).clone();
+    // Held from read to replace: two saves never interleave.
+    let mut c = lock(&s.config);
+    let mut next = c.clone();
     next.pages = pages;
     next.validate()?;
     if !s.demo {
         config::save(&s.dir, &next)?;
     }
-    *lock(&s.config) = next;
+    *c = next;
+    drop(c);
     let _ = s.events.send(Event::Config);
     Ok(())
 }
@@ -107,7 +111,7 @@ struct Connection {
     urls: Vec<String>,
     qr: String,
     code: String,
-    code_regenerated: bool,
+    locked: bool,
     devices: Vec<Device>,
 }
 
@@ -143,7 +147,7 @@ fn connection(s: State<'_, Arc<Shared>>) -> Result<Connection, String> {
         addresses,
         urls,
         code: a.code.clone(),
-        code_regenerated: a.code_regenerated,
+        locked: a.locked,
         devices: a
             .sessions()
             .iter()
@@ -157,7 +161,10 @@ fn connection(s: State<'_, Arc<Shared>>) -> Result<Connection, String> {
 }
 
 #[tauri::command]
-fn new_code(s: State<'_, Arc<Shared>>) {
+fn new_code(app: AppHandle, s: State<'_, Arc<Shared>>) {
+    if let Some(t) = app.tray_by_id("main") {
+        let _ = t.set_tooltip(Some("Deckette"));
+    }
     lock(&s.auth).regenerate();
     s.save_auth();
     let _ = s.events.send(Event::Sessions);
@@ -194,21 +201,11 @@ fn save_settings(s: &Shared, f: impl FnOnce(&mut config::Settings)) -> Result<()
 }
 
 #[tauri::command]
-fn set_autostart(app: AppHandle, s: State<'_, Arc<Shared>>, on: bool) -> Result<(), String> {
-    save_settings(&s, |x| x.autostart = on)?;
+fn set_autostart(s: State<'_, Arc<Shared>>, on: bool) -> Result<(), String> {
     if !s.demo {
-        apply_autostart(&app, on);
+        autostart::set(on).map_err(|e| format!("démarrage avec le système : {e}"))?;
     }
-    Ok(())
-}
-
-fn apply_autostart(app: &AppHandle, on: bool) {
-    use tauri_plugin_autostart::ManagerExt;
-    let l = app.autolaunch();
-    let r = if on { l.enable() } else { l.disable() };
-    if let Err(e) = r {
-        log(&format!("démarrage avec le système : {e}"));
-    }
+    save_settings(&s, |x| x.autostart = on)
 }
 
 #[tauri::command]
@@ -224,6 +221,9 @@ async fn check_update(app: AppHandle, ui: State<'_, Ui>) -> Result<String, Strin
     let r = tauri::async_runtime::spawn_blocking(move || check_once(&app, true))
         .await
         .map_err(|e| e.to_string())?;
+    if let Err(e) = &r {
+        log(&format!("mise à jour : {e}"));
+    }
     r.map(|found| match found {
         Some(tag) if cfg!(windows) => format!("Version {tag} installée, redémarrage…"),
         Some(tag) => format!("Nouvelle version {tag} disponible"),
@@ -338,14 +338,44 @@ async fn import_config(
         return Err("fichier trop gros (1 Mo au plus)".into());
     }
     let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
-    let mut c = if s.demo {
-        Config::parse(&bytes)?
-    } else {
-        config::import(&s.dir, &bytes)?
-    };
-    // The port in use stays the running one until changed in Réglages.
-    c.port = lock(&s.config).port;
-    *lock(&s.config) = c.clone();
+    let mut c = Config::parse(&bytes)?;
+    let risky = config::risky_actions(&c);
+    if !risky.is_empty() {
+        use tauri_plugin_dialog::{MessageDialogButtons, MessageDialogKind};
+        let shown: Vec<&str> = risky.iter().take(15).map(String::as_str).collect();
+        let more = risky.len().saturating_sub(shown.len());
+        let text = format!(
+            "Ce fichier contient des actions qui lancent ou ouvrent quelque chose sur ce PC :\n\n{}{}\n\nImporte-le seulement si tu sais d'où il vient.",
+            shown.join("\n"),
+            if more > 0 {
+                format!("\n… et {more} autre(s)")
+            } else {
+                String::new()
+            }
+        );
+        let ok = app
+            .dialog()
+            .message(text)
+            .title("Importer cette config ?")
+            .kind(MessageDialogKind::Warning)
+            .buttons(MessageDialogButtons::OkCancelCustom(
+                "Importer".into(),
+                "Annuler".into(),
+            ))
+            .blocking_show();
+        if !ok {
+            return Ok(None);
+        }
+    }
+    let mut cur = lock(&s.config);
+    // Port and settings belong to this PC, not to the imported file.
+    c.port = cur.port;
+    c.settings = cur.settings.clone();
+    if !s.demo {
+        config::import(&s.dir, &c)?;
+    }
+    *cur = c.clone();
+    drop(cur);
     let _ = s.events.send(Event::Config);
     Ok(Some(c))
 }
@@ -645,6 +675,26 @@ fn auto_update(app: AppHandle, s: Arc<Shared>) {
     });
 }
 
+/// Global lock: alert in the editor, in the tray tooltip and as a system notification.
+fn alert_locked(app: &AppHandle) {
+    use tauri_plugin_notification::NotificationExt;
+    const MSG: &str = "Trop d'essais de code : nouvelles connexions bloquées. Clique « Nouveau code » dans Deckette.";
+    log(MSG);
+    let _ = app.emit("sessions-changed", ());
+    if let Some(t) = app.tray_by_id("main") {
+        let _ = t.set_tooltip(Some("Deckette : connexions bloquées"));
+    }
+    if let Err(e) = app
+        .notification()
+        .builder()
+        .title("Deckette")
+        .body(MSG)
+        .show()
+    {
+        log(&format!("notification : {e}"));
+    }
+}
+
 fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
     let open = MenuItem::with_id(app, "open", "Ouvrir l'éditeur", true, None::<&str>)?;
     let copy = MenuItem::with_id(app, "copy", "Copier l'adresse", true, None::<&str>)?;
@@ -728,10 +778,7 @@ pub fn run() {
         }));
     }
     let r = builder
-        .plugin(tauri_plugin_autostart::init(
-            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
-            Some(vec!["--minimized"]),
-        ))
+        .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_clipboard_manager::init())
@@ -767,8 +814,10 @@ pub fn run() {
                     }
                 }
                 // A debug build would register the dev exe at login: release only.
-                if !cfg!(debug_assertions) {
-                    apply_autostart(app.handle(), lock(&s.config).settings.autostart);
+                if !cfg!(debug_assertions)
+                    && let Err(e) = autostart::set(lock(&s.config).settings.autostart)
+                {
+                    log(&format!("démarrage avec le système : {e}"));
                 }
                 watch_volume(s.clone());
                 auto_update(app.handle().clone(), s.clone());
@@ -786,12 +835,16 @@ pub fn run() {
                         Ok(Event::Sessions) => {
                             let _ = handle.emit("sessions-changed", ());
                         }
+                        Ok(Event::Locked) => alert_locked(&handle),
                         Ok(_) | Err(RecvError::Lagged(_)) => {}
                         Err(RecvError::Closed) => break,
                     }
                 }
             });
             setup_tray(app)?;
+            if lock(&s.auth).locked {
+                alert_locked(app.handle());
+            }
             if !minimized && let Some(w) = app.get_webview_window("editor") {
                 let _ = w.show();
             }
