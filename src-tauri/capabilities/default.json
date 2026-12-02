@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Éditeur : commandes de Deckette et événements, rien d'autre (dialogues, presse-papiers et ouverture de liens passent par Rust)",
+  "windows": ["editor"],
+  "permissions": ["core:event:default", "core:app:default"]
+}
