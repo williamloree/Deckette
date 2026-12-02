@@ -185,6 +185,11 @@ pub fn router(s: Arc<Shared>) -> Router {
         .route("/api/login", post(login))
         .route("/api/state", get(state))
         .route("/api/press/{id}", post(press))
+        // The only route taking free text (dictation): larger body, everything else 4 KB.
+        .route(
+            "/api/dictate/{id}",
+            post(dictate).layer(DefaultBodyLimit::max(16 * 1024)),
+        )
         .route("/api/volume", post(volume))
         .route("/ws", get(ws))
         .layer(DefaultBodyLimit::max(4096))
@@ -365,6 +370,8 @@ struct PhoneButton {
     color: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     page: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    dictation: bool,
 }
 
 #[derive(Serialize)]
@@ -400,6 +407,7 @@ fn phone_pages(c: &Config) -> Vec<PhonePage> {
                         Action::Page { page } => Some(page.clone()),
                         _ => None,
                     },
+                    dictation: matches!(b.action, Action::Dictation { .. }),
                 })
                 .collect(),
         })
@@ -435,6 +443,56 @@ async fn press(State(s): State<Arc<Shared>>, h: HeaderMap, Path(id): Path<String
     match s.run_action(action).await {
         Ok(page) => Json(json!({ "ok": true, "page": page })).into_response(),
         Err(e) => (StatusCode::OK, Json(json!({ "ok": false, "error": e }))).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct DictateBody {
+    text: String,
+}
+
+/// Types dictated text for a dictation button. The text is never logged nor interpreted.
+async fn dictate(
+    State(s): State<Arc<Shared>>,
+    h: HeaderMap,
+    Path(id): Path<String>,
+    body: axum::body::Bytes,
+) -> Response {
+    if let Some(r) = guard(&s, &h, true) {
+        return r;
+    }
+    let Ok(b) = serde_json::from_slice::<DictateBody>(&body) else {
+        return err(StatusCode::BAD_REQUEST, "requête invalide");
+    };
+    let action = lock(&s.config)
+        .pages
+        .iter()
+        .flat_map(|p| &p.buttons)
+        .find(|b| b.id == id)
+        .map(|b| b.action.clone());
+    let Some(action) = action else {
+        return err(StatusCode::NOT_FOUND, "bouton introuvable");
+    };
+    let plan = match actions::plan_dictation(&action, &b.text, s.os) {
+        Ok(p) => p,
+        Err(e) if !matches!(action, Action::Dictation { .. }) => {
+            return err(StatusCode::BAD_REQUEST, &e);
+        }
+        Err(e) if b.text.chars().count() > actions::DICTATION_MAX => {
+            return err(StatusCode::BAD_REQUEST, &e);
+        }
+        Err(e) => return Json(json!({ "ok": false, "error": e })).into_response(),
+    };
+    if s.demo {
+        return Json(json!({ "ok": true })).into_response();
+    }
+    let r = tokio::task::spawn_blocking(move || actions::execute(plan))
+        .await
+        .map_err(|e| e.to_string())
+        .and_then(|r| r);
+    match r {
+        Ok(()) => Json(json!({ "ok": true })).into_response(),
+        Err(e) => Json(json!({ "ok": false, "error": e })).into_response(),
     }
 }
 
@@ -595,6 +653,7 @@ mod tests {
             req("GET", "/api/state", "", None),
             req("POST", "/api/press/b1", "", None),
             req("POST", "/api/volume", r#"{"level":10}"#, None),
+            req("POST", "/api/dictate/d1", r#"{"text":"salut"}"#, None),
             ws_req(None),
             req("GET", "/api/state", "", Some(&"a".repeat(64))),
             ws_req(Some(&"a".repeat(64))),
@@ -685,6 +744,62 @@ mod tests {
         .await;
         assert_eq!(st, StatusCode::TOO_MANY_REQUESTS);
         assert_eq!(body["error"], "Trop d'essais. Réessaie dans 60 s");
+    }
+
+    #[tokio::test]
+    async fn dictation_route() {
+        let s = Shared::new(true, std::env::temp_dir(), sample(), Auth::fresh());
+        lock(&s.config).pages[0].buttons[1].action = Action::Dictation { enter: true };
+        let ok = call(
+            &s,
+            req(
+                "POST",
+                "/api/dictate/b2",
+                r#"{"text":"Bonne journée !"}"#,
+                None,
+            ),
+        )
+        .await;
+        assert_eq!((ok.0, ok.2["ok"].clone()), (StatusCode::OK, json!(true)));
+        // Not a dictation button, unknown button, too long, malformed.
+        assert_eq!(
+            call(&s, req("POST", "/api/dictate/b1", r#"{"text":"x"}"#, None))
+                .await
+                .0,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            call(&s, req("POST", "/api/dictate/zz", r#"{"text":"x"}"#, None))
+                .await
+                .0,
+            StatusCode::NOT_FOUND
+        );
+        let long = format!(r#"{{"text":"{}"}}"#, "a".repeat(2001));
+        assert_eq!(
+            call(&s, req("POST", "/api/dictate/b2", &long, None))
+                .await
+                .0,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            call(&s, req("POST", "/api/dictate/b2", "{}", None)).await.0,
+            StatusCode::BAD_REQUEST
+        );
+        // 2000 accented characters fit in the 16 KB body; 4 KB stays the limit elsewhere.
+        let max = format!(r#"{{"text":"{}"}}"#, "é".repeat(2000));
+        assert_eq!(
+            call(&s, req("POST", "/api/dictate/b2", &max, None)).await.0,
+            StatusCode::OK
+        );
+        let big = format!(r#"{{"level":1,"x":"{}"}}"#, "a".repeat(5000));
+        assert_eq!(
+            call(&s, req("POST", "/api/volume", &big, None)).await.0,
+            StatusCode::PAYLOAD_TOO_LARGE
+        );
+        // The phone learns which buttons are dictations, nothing more.
+        let st = call(&s, req("GET", "/api/state", "", None)).await.2;
+        assert_eq!(st["pages"][0]["buttons"][1]["dictation"], json!(true));
+        assert!(st["pages"][0]["buttons"][0].get("dictation").is_none());
     }
 
     #[tokio::test]

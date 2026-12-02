@@ -74,6 +74,9 @@ export function App() {
   const dragging = useRef(false);
   const touchX = useRef<number | null>(null);
   const [failures, setFailures] = useState(0);
+  const [dictating, setDictating] = useState<PhoneButton | null>(null);
+  const [dictText, setDictText] = useState("");
+  const dictRef = useRef<HTMLTextAreaElement>(null);
 
   const load = useCallback(async () => {
     try {
@@ -150,17 +153,43 @@ export function App() {
       const i = pages.findIndex((p) => p.id === b.page);
       if (i >= 0) setIndex(i);
     }
+    if (b.dictation) {
+      setDictText("");
+      setDictating(b);
+      // iOS opens the keyboard only for a focus made inside the tap itself.
+      dictRef.current?.focus();
+      return;
+    }
+    await send(b.id, `/api/press/${encodeURIComponent(b.id)}`);
+  }
+
+  /** Runs a button on the PC and flashes it green or red. */
+  async function send(id: string, url: string, body?: unknown) {
     try {
-      const r = await post(`/api/press/${encodeURIComponent(b.id)}`);
+      const r = await post(url, body);
       if (r.status === 401) return setNeedLogin(true);
       const res = (await r.json()) as { ok?: boolean; error?: string };
-      setFlash({ id: b.id, ok: !!res.ok });
+      setFlash({ id, ok: !!res.ok });
       setMessage(res.ok ? "" : (res.error ?? "Échec"));
     } catch {
-      setFlash({ id: b.id, ok: false });
+      setFlash({ id, ok: false });
       setMessage("PC injoignable");
     }
-    window.setTimeout(() => setFlash((f) => (f?.id === b.id ? null : f)), 600);
+    window.setTimeout(() => setFlash((f) => (f?.id === id ? null : f)), 600);
+  }
+
+  function closeDictation() {
+    dictRef.current?.blur();
+    setDictating(null);
+    setDictText("");
+  }
+
+  function sendDictation() {
+    if (!dictating) return;
+    const { id } = dictating;
+    const text = dictText;
+    closeDictation();
+    void send(id, `/api/dictate/${encodeURIComponent(id)}`, { text });
   }
 
   async function sendVolume(v: Partial<Volume>) {
@@ -179,6 +208,7 @@ export function App() {
   const page = pages[index];
 
   return (
+    <>
     <div
       className="flex h-full touch-manipulation select-none flex-col gap-3 overflow-hidden p-3"
       style={{
@@ -269,5 +299,37 @@ export function App() {
         </nav>
       )}
     </div>
+    {/* Always mounted (only hidden), so the tap can focus the field and open the keyboard. */}
+    <div
+      aria-hidden={!dictating}
+      className={`fixed inset-0 z-10 flex flex-col gap-3 bg-slate-950 p-4 transition-opacity ${dictating ? "opacity-100" : "pointer-events-none opacity-0"}`}
+      style={{ paddingTop: "max(1rem, env(safe-area-inset-top))" }}
+    >
+      <h2 className="text-lg font-semibold">{dictating?.label ?? "Dictée"}</h2>
+      <textarea
+        ref={dictRef}
+        value={dictText}
+        maxLength={2000}
+        tabIndex={dictating ? 0 : -1}
+        onChange={(e) => setDictText(e.target.value)}
+        placeholder="Touche 🎤 sur ton clavier pour dicter"
+        className="min-h-0 flex-1 rounded-xl bg-slate-800 p-3 text-base outline-none focus:ring-2 focus:ring-emerald-500"
+      />
+      <p className="text-sm text-slate-400">Touche 🎤 sur ton clavier pour dicter, puis Envoyer : le texte est tapé sur le PC.</p>
+      <div className="flex gap-3">
+        <button onClick={closeDictation} tabIndex={dictating ? 0 : -1} className="flex-1 rounded-xl bg-slate-800 p-4 text-lg">
+          Annuler
+        </button>
+        <button
+          onClick={sendDictation}
+          disabled={!dictText.trim()}
+          tabIndex={dictating ? 0 : -1}
+          className="flex-1 rounded-xl bg-emerald-600 p-4 text-lg font-semibold disabled:opacity-40"
+        >
+          Envoyer
+        </button>
+      </div>
+    </div>
+    </>
   );
 }

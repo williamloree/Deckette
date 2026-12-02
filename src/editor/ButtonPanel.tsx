@@ -11,6 +11,7 @@ const TYPES: [Action["type"], string][] = [
   ["open", "Ouvrir fichier, dossier, URL"],
   ["keys", "Clavier : raccourci"],
   ["text", "Clavier : taper un texte"],
+  ["dictation", "Dictée depuis le téléphone"],
   ["command", "Commande"],
   ["window", "Fenêtres"],
   ["lock", "Verrouiller la session"],
@@ -88,6 +89,18 @@ function ActionFields({ a, set, pages }: { a: Action; set: (a: Action) => void; 
         <Label text="Texte à taper">
           <textarea className={field} rows={3} value={a.text} onChange={(e) => set({ ...a, text: e.target.value })} />
         </Label>
+      );
+    case "dictation":
+      return (
+        <>
+          <p className="text-sm text-slate-400">
+            Sur le téléphone, ce bouton ouvre une zone de texte : dicte avec le micro du clavier, puis Envoyer. Le texte est tapé dans la fenêtre active du PC (2 000 caractères au plus).
+          </p>
+          <label className="flex items-center gap-2 text-sm text-slate-300">
+            <input type="checkbox" checked={a.enter} onChange={(e) => set({ ...a, enter: e.target.checked })} className="h-4 w-4 accent-emerald-500" />
+            Appuyer sur Entrée après l'envoi
+          </label>
+        </>
       );
     case "command":
       return (
@@ -174,7 +187,14 @@ export function ButtonPanel(props: {
         </div>
       </div>
       <Label text="Action">
-        <select className={field} value={b.action.type} onChange={(e) => onChange({ ...b, action: defaultAction(e.target.value as Action["type"], props.pages[0].id) })}>
+        <select
+          className={field}
+          value={b.action.type}
+          onChange={(e) => {
+            const type = e.target.value as Action["type"];
+            onChange({ ...b, ...(type === "dictation" ? { icon: "Mic" } : {}), action: defaultAction(type, props.pages[0].id) });
+          }}
+        >
           {TYPES.map(([t, name]) => (
             <option key={t} value={t} disabled={!!props.unavailable[t]}>
               {name}

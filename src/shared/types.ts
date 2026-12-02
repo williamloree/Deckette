@@ -9,6 +9,7 @@ export type Action =
   | { type: "open"; target: string }
   | { type: "keys"; combo: string }
   | { type: "text"; text: string }
+  | { type: "dictation"; enter: boolean }
   | { type: "command"; command: string }
   | { type: "window"; op: WindowOp; process: string }
   | { type: "lock" }
@@ -38,6 +39,7 @@ export interface Page<B extends Cell = Button> {
 /** What the phone receives: no action details. */
 export interface PhoneButton extends Cell {
   page?: string;
+  dictation?: boolean;
 }
 
 export interface Volume {

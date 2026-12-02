@@ -36,6 +36,11 @@ pub enum Action {
     Text {
         text: String,
     },
+    /// The phone sends the text (keyboard dictation); typed like `Text`.
+    Dictation {
+        #[serde(default)]
+        enter: bool,
+    },
     Command {
         command: String,
     },
@@ -157,7 +162,12 @@ pub fn unavailable(a: &Action, os: Os) -> Option<&'static str> {
         return None;
     };
     match a {
-        Action::Keys { .. } | Action::Text { .. } | Action::Media { .. } if wayland => {
+        Action::Keys { .. }
+        | Action::Text { .. }
+        | Action::Dictation { .. }
+        | Action::Media { .. }
+            if wayland =>
+        {
             Some("non disponible sur ce système (Wayland)")
         }
         Action::Window { .. } if wayland => Some("non disponible sur ce système (Wayland)"),
@@ -187,7 +197,11 @@ pub enum Native {
 pub enum Plan {
     Volume(VolumeOp, u8),
     Keys(Vec<Key>),
-    Text(String),
+    /// Typed text; `\n` becomes Enter, and Enter again at the end if `enter`.
+    Text {
+        text: String,
+        enter: bool,
+    },
     /// `wait`: shell command semantics (exit code checked, 30 s timeout).
     Run {
         program: String,
@@ -207,6 +221,36 @@ fn run(program: &str, args: &[&str]) -> Plan {
     }
 }
 
+pub const DICTATION_MAX: usize = 2000;
+
+/// Dictated text from the phone: at most 2000 characters, control characters dropped except
+/// `\n` (typed as Enter). Never interpreted as keys or commands.
+pub fn clean_dictation(text: &str) -> Result<String, String> {
+    if text.chars().count() > DICTATION_MAX {
+        return Err(format!(
+            "texte trop long ({DICTATION_MAX} caractères au plus)"
+        ));
+    }
+    Ok(text
+        .chars()
+        .filter(|c| *c == '\n' || !c.is_control())
+        .collect())
+}
+
+/// Plan for a dictation button with the text the phone sent.
+pub fn plan_dictation(a: &Action, text: &str, os: Os) -> Result<Plan, String> {
+    let Action::Dictation { enter } = a else {
+        return Err("ce bouton n'est pas une dictée".into());
+    };
+    if let Some(why) = unavailable(a, os) {
+        return Err(why.into());
+    }
+    Ok(Plan::Text {
+        text: clean_dictation(text)?,
+        enter: *enter,
+    })
+}
+
 pub fn plan(a: &Action, os: Os) -> Result<Plan, String> {
     if let Some(why) = unavailable(a, os) {
         return Err(why.into());
@@ -219,7 +263,13 @@ pub fn plan(a: &Action, os: Os) -> Result<Plan, String> {
             MediaKey::Previous => Key::MediaPrevTrack,
         }]),
         Action::Keys { combo } => Plan::Keys(parse_combo(combo)?),
-        Action::Text { text } => Plan::Text(text.clone()),
+        Action::Text { text } => Plan::Text {
+            text: text.clone(),
+            enter: false,
+        },
+        Action::Dictation { .. } => {
+            return Err("bouton de dictée : le texte se dicte depuis le téléphone".into());
+        }
         Action::Page { page } => Plan::Page(page.clone()),
         Action::Launch { path, args } => {
             if os == Os::Macos && path.trim_end_matches('/').ends_with(".app") {
@@ -425,9 +475,22 @@ pub fn execute(p: Plan) -> Result<(), String> {
     match p {
         Plan::Page(_) => Ok(()),
         Plan::Keys(k) => press_keys(&k),
-        Plan::Text(t) => {
-            use enigo::Keyboard;
-            enigo()?.text(&t).map_err(|e| format!("clavier : {e}"))
+        Plan::Text { text, enter } => {
+            use enigo::{Direction, Keyboard};
+            let mut e = enigo()?;
+            let err = |x: enigo::InputError| format!("clavier : {x}");
+            for (i, line) in text.split('\n').enumerate() {
+                if i > 0 {
+                    e.key(Key::Return, Direction::Click).map_err(err)?;
+                }
+                if !line.is_empty() {
+                    e.text(line).map_err(err)?;
+                }
+            }
+            if enter {
+                e.key(Key::Return, Direction::Click).map_err(err)?;
+            }
+            Ok(())
         }
         Plan::Volume(op, value) => {
             if op == VolumeOp::Mute {
@@ -615,7 +678,10 @@ mod tests {
                 Os::Macos
             )
             .unwrap(),
-            Plan::Text("salut".into())
+            Plan::Text {
+                text: "salut".into(),
+                enter: false
+            }
         );
     }
 
@@ -753,6 +819,34 @@ mod tests {
                 .contains("xdotool")
         );
         assert!(unavailable(&Action::Lock {}, bare).is_none());
+    }
+
+    #[test]
+    fn dictation() {
+        let d = |enter| Action::Dictation { enter };
+        assert_eq!(
+            plan_dictation(&d(true), "Bonne journée !", Os::Windows).unwrap(),
+            Plan::Text {
+                text: "Bonne journée !".into(),
+                enter: true
+            }
+        );
+        assert_eq!(
+            plan_dictation(&d(false), "a\r\nb\u{1b}[2J\tc\u{7}", X11).unwrap(),
+            Plan::Text {
+                text: "a\nb[2Jc".into(),
+                enter: false
+            }
+        );
+        let max = "é".repeat(DICTATION_MAX);
+        assert!(plan_dictation(&d(false), &max, Os::Macos).is_ok());
+        assert!(plan_dictation(&d(false), &format!("{max}x"), Os::Macos).is_err());
+        // Only dictation buttons accept text; a dictation button cannot be pressed blind.
+        assert!(plan_dictation(&Action::Lock {}, "x", Os::Windows).is_err());
+        assert!(plan(&d(false), Os::Windows).is_err());
+        assert!(plan_dictation(&d(false), "x", WAYLAND).is_err());
+        let a: Action = serde_json::from_str(r#"{"type":"dictation"}"#).unwrap();
+        assert_eq!(a, d(false));
     }
 
     #[test]

@@ -52,6 +52,8 @@ export function defaultAction(type: Action["type"], firstPage: string): Action {
       return { type, combo: "Ctrl+Shift+M" };
     case "text":
       return { type, text: "" };
+    case "dictation":
+      return { type, enter: false };
     case "command":
       return { type, command: "" };
     case "window":

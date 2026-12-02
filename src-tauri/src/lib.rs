@@ -287,6 +287,7 @@ fn availability(s: State<'_, Arc<Shared>>) -> BTreeMap<String, String> {
         ),
         ("keys", Action::Keys { combo: "a".into() }),
         ("text", Action::Text { text: "a".into() }),
+        ("dictation", Action::Dictation { enter: false }),
         ("window.minimize", w(WindowOp::Minimize, "")),
         ("window.maximize", w(WindowOp::Maximize, "")),
         ("window.close", w(WindowOp::Close, "")),
@@ -587,7 +588,7 @@ fn demo_config() -> Config {
             grid(
                 "bureau",
                 "Bureau",
-                2,
+                3,
                 vec![
                     button(
                         "b1",
@@ -631,6 +632,14 @@ fn demo_config() -> Config {
                         "Lock",
                         "#f43f5e",
                         Action::Lock {},
+                    ),
+                    button(
+                        "b7",
+                        (2, 0),
+                        "Dictée",
+                        "Mic",
+                        "#a855f7",
+                        Action::Dictation { enter: false },
                     ),
                 ],
             ),
