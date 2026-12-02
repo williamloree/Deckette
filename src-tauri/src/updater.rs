@@ -32,6 +32,7 @@ use windows::Win32::Security::Cryptography::{BCRYPT_SHA256_ALG_HANDLE, BCryptHas
 use windows::core::{PCWSTR, w};
 
 pub const REPO: &str = "williamloree/deckette";
+#[cfg_attr(not(windows), allow(dead_code))]
 pub const APP: &str = env!("CARGO_PKG_NAME");
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
