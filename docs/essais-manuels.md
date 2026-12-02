@@ -10,6 +10,7 @@
 - [ ] Scanner le QR (onglet Connexion) avec le téléphone : la page de code s'ouvre.
 - [ ] Taper le code affiché : la grille s'affiche, sans zoom ni défilement horizontal (iPhone Safari **et** Android Chrome si possible).
 - [ ] Taper 5 fois un mauvais code (autre appareil ou navigation privée) : le 6ᵉ essai affiche « Trop d'essais. Réessaie dans 60 s ».
+- [ ] Verrou global (script ou plusieurs appareils, 50 mauvais codes) : bandeau rouge dans l'éditeur, notification Windows, infobulle « connexions bloquées » ; le téléphone déjà connecté marche encore ; un nouveau téléphone reçoit « Connexions bloquées… » même avec le nouveau code ; quitter et relancer Deckette : toujours bloqué ; « Nouveau code » lève le verrou.
 - [ ] « Nouveau code » : le téléphone repasse sur l'écran du code (sans recharger), l'ancien code ne marche plus.
 - [ ] Liste des appareils : le téléphone y est (« iPhone · Safari »…) ; « Déconnecter » le renvoie à l'écran du code.
 - [ ] Ajouter la page à l'écran d'accueil : elle s'ouvre en plein écran, en portrait, avec l'icône Deckette.
@@ -47,6 +48,7 @@
 - [ ] Le téléphone se met à jour seul après chaque modification.
 - [ ] Exporter, supprimer les boutons et pages créés, Importer le fichier : tout revient à l'identique ; `config.json.bak` existe.
 - [ ] Importer un fichier invalide (ex. un `.json` quelconque) : message « Import refusé : … », rien n'a changé.
+- [ ] Importer un fichier avec une Commande, un Lancer ou un Ouvrir : une fenêtre liste ces actions ; « Annuler » ne change rien, « Importer » applique.
 - [ ] Réduire la grille sous un bouton : message, rien ne bouge.
 
 ### Zone de notification, démarrage, instance unique
@@ -55,6 +57,8 @@
 - [ ] Relancer `deckette.exe` : la fenêtre existante revient (pas de 2ᵉ icône).
 - [ ] Zone de notification : Ouvrir l'éditeur, Copier l'adresse (coller ailleurs pour vérifier), Quitter.
 - [ ] Redémarrer le PC : Deckette démarre caché dans la zone de notification (« Démarrer avec le système » coché par défaut) ; le décocher : plus de démarrage.
+- [ ] Exe dans un dossier avec espaces (ex. `C:\Mes Outils\Deckette\deckette.exe`) : la valeur `HKCU\…\Run\Deckette` vaut `"C:\Mes Outils\Deckette\deckette.exe" --minimized` (regedit) et le démarrage avec Windows marche.
+- [ ] Mise à jour signée (après deux releases) : la mise à jour s'installe ; une release sans `deckette.exe.minisig` ou avec une signature fausse est refusée (ligne « signature » dans `deckette.log`), l'exe n'est pas remplacé.
 - [ ] Réglages : version 0.1.0 affichée ; « Vérifier maintenant » répond sans erreur (avant la 1ʳᵉ release : message d'erreur HTTP 404 attendu).
 
 ### Mode démo et capture
@@ -71,7 +75,7 @@
 - [ ] Fenêtres (osascript / System Events) : réduire, agrandir (bouton zoom), fermer, premier plan par nom (`Safari`), « afficher le bureau » (masque les autres applis). macOS peut demander l'autorisation d'automatiser System Events.
 - [ ] Lancer `/Applications/Safari.app` (via `open -a`), ouvrir une URL, un dossier.
 - [ ] Verrouiller (`pmset displaysleepnow`) : l'écran s'éteint et le mot de passe est demandé au réveil (selon le réglage « Exiger le mot de passe »).
-- [ ] Démarrage avec le système (LaunchAgent) ; icône dans la barre des menus.
+- [ ] Démarrage avec le système : `~/Library/LaunchAgents/fr.williamloree.deckette.plist` créé (supprimé quand on décoche) ; tester avec l'appli dans un dossier au nom contenant un espace et un `&`. Icône dans la barre des menus.
 - [ ] Notification « nouvelle version » (après une 2ᵉ release) et lien vers la page de release.
 
 ## Linux (non testé par l'agent : à faire sur une machine X11, puis Wayland)
@@ -82,4 +86,5 @@
 - [ ] Wayland (`XDG_SESSION_TYPE=wayland`) : clavier, texte, médias et fenêtres grisés « non disponible sur ce système (Wayland) » ; un appui depuis le téléphone donne un flash rouge avec cette raison.
 - [ ] Ouvrir (`xdg-open`), verrouiller (`loginctl lock-session`), commande `sh -c`.
 - [ ] `ufw allow 4650/tcp` si le téléphone n'arrive pas.
-- [ ] `secret.json` est en droits `600`.
+- [ ] `secret.json` est en droits `600`, le dossier `~/.config/deckette` en `700`.
+- [ ] Démarrage avec le système : `~/.config/autostart/deckette.desktop` (pour l'AppImage, `Exec` pointe vers le fichier `.AppImage`, chemin avec espace correctement entre guillemets).

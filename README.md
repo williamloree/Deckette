@@ -46,12 +46,12 @@ Pendant `--demo`, la page du téléphone est sur `http://localhost:4650/remote.h
 ## Où lire les erreurs
 
 - Fichier `deckette.log` dans le dossier de config : `%APPDATA%\deckette\` (Windows), `~/Library/Application Support/deckette/` (macOS), `~/.config/deckette/` (Linux).
-- Dans ce dossier aussi : `config.json` (pages et réglages), `secret.json` (code et sessions hachées), `config.json.bak` (avant le dernier import).
+- Dans ce dossier aussi : `config.json` (pages et réglages), `secret.json` (code d'accès en clair, affiché par l'éditeur, fichier réservé à l'utilisateur ; sessions hachées), `config.json.bak` (avant le dernier import).
 - Sur le téléphone : la raison d'un échec s'affiche sous la grille (flash rouge).
 
 ## Sécurité
 
-Le téléphone n'envoie qu'un identifiant de bouton ; l'action vient de la config du PC. Le code à 5 chiffres est protégé par une limite d'essais (5 erreurs par appareil : blocage 1 min, puis 2, 4… jusqu'à 1 h ; 50 erreurs en une heure tous appareils confondus : code changé et connexions bloquées une heure, « Nouveau code » lève le blocage). Le trafic est en **HTTP non chiffré sur le réseau local** : quelqu'un sur le même Wi-Fi qui écoute peut voir le code ou le cookie. Usage domestique.
+Le téléphone n'envoie qu'un identifiant de bouton ; l'action vient de la config du PC. Le code à 5 chiffres est protégé par une limite d'essais (5 erreurs par appareil : blocage 1 min, puis 2, 4… jusqu'à 1 h ; 50 erreurs en une heure tous appareils confondus : code changé et nouvelles connexions bloquées jusqu'à « Nouveau code », même après un redémarrage ; les téléphones déjà connectés continuent). Les mises à jour automatiques (Windows) ne s'installent que si leur signature ed25519 est valide (voir [docs/signature.md](docs/signature.md)). Importer une config qui lance ou ouvre quelque chose demande une confirmation. Le trafic est en **HTTP non chiffré sur le réseau local** : quelqu'un sur le même Wi-Fi qui écoute peut voir le code ou le cookie. Usage domestique.
 
 ## Tests
 
