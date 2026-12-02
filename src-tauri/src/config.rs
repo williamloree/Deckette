@@ -189,17 +189,30 @@ pub fn dir() -> PathBuf {
 
 /// Temp file + rename, so a crash never leaves a half-written file. Owner-only on Unix.
 pub fn write_atomic(path: &Path, data: &[u8]) -> Result<(), String> {
+    use std::io::Write;
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        let mut b = std::fs::DirBuilder::new();
+        b.recursive(true);
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
+        b.create(parent).map_err(|e| e.to_string())?;
     }
-    let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, data).map_err(|e| format!("écriture de {}: {e}", tmp.display()))?;
+    // Unique name: two writers never share a temp file; created owner-only from the start.
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
+    let tmp = path.with_file_name(format!(".{name}.{}.tmp", random_id()));
+    let mut o = std::fs::OpenOptions::new();
+    o.write(true).create_new(true);
     #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+    std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+    let r = o
+        .open(&tmp)
+        .and_then(|mut f| f.write_all(data).and_then(|_| f.sync_all()))
+        .and_then(|_| std::fs::rename(&tmp, path));
+    if let Err(e) = r {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("écriture de {}: {e}", path.display()));
     }
-    std::fs::rename(&tmp, path).map_err(|e| format!("écriture de {}: {e}", path.display()))
+    Ok(())
 }
 
 pub fn load(dir: &Path) -> Result<Config, String> {
@@ -217,14 +230,33 @@ pub fn save(dir: &Path, c: &Config) -> Result<(), String> {
 }
 
 /// Validates the file before anything is touched; keeps config.json.bak.
-pub fn import(dir: &Path, bytes: &[u8]) -> Result<Config, String> {
-    let c = Config::parse(bytes)?;
+/// Replaces config.json with an already parsed config; keeps config.json.bak.
+pub fn import(dir: &Path, c: &Config) -> Result<(), String> {
+    c.validate()?;
     let cur = dir.join("config.json");
     if cur.exists() {
         std::fs::copy(&cur, dir.join("config.json.bak")).map_err(|e| e.to_string())?;
     }
-    save(dir, &c)?;
-    Ok(c)
+    save(dir, c)
+}
+
+/// Actions of an imported file that run something on the PC, one line each, for the user to
+/// confirm before the import is applied.
+pub fn risky_actions(c: &Config) -> Vec<String> {
+    c.pages
+        .iter()
+        .flat_map(|p| p.buttons.iter().map(move |b| (p, b)))
+        .filter_map(|(p, b)| {
+            let what = match &b.action {
+                Action::Command { command } => format!("commande : {command}"),
+                Action::Launch { path, args } => format!("lance : {path} {}", args.join(" ")),
+                Action::Open { target } => format!("ouvre : {target}"),
+                _ => return None,
+            };
+            let what: String = what.trim().chars().take(200).collect();
+            Some(format!("{} / {} → {what}", p.name, b.label))
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -277,7 +309,9 @@ pub mod tests {
         let exported = serde_json::to_vec_pretty(&c).unwrap();
         std::fs::remove_file(d.join("config.json")).unwrap();
         assert_eq!(load(&d).unwrap().pages[0].buttons.len(), 0);
-        assert_eq!(import(&d, &exported).unwrap(), c);
+        let parsed = Config::parse(&exported).unwrap();
+        import(&d, &parsed).unwrap();
+        assert_eq!(parsed, c);
         assert_eq!(load(&d).unwrap(), c);
     }
 
@@ -295,10 +329,35 @@ pub mod tests {
             br#"{"version":1,"port":4650,"pages":[{"id":"a","name":"x","rows":11,"cols":1,"buttons":[]}],"settings":{"autostart":true,"autoUpdate":true}}"#,
             br##"{"version":1,"port":4650,"pages":[{"id":"a","name":"x","rows":1,"cols":1,"buttons":[{"id":"b","row":0,"col":0,"label":"","icon":"X","color":"#000000","action":{"type":"rm -rf"}}]}],"settings":{"autostart":true,"autoUpdate":true}}"##,
         ] {
-            assert!(import(&d, bad).is_err(), "{}", String::from_utf8_lossy(bad));
+            assert!(Config::parse(bad).is_err(), "{}", String::from_utf8_lossy(bad));
         }
         assert_eq!(std::fs::read(d.join("config.json")).unwrap(), before);
         assert!(!d.join("config.json.bak").exists());
+    }
+
+    #[test]
+    fn risky_actions_are_listed() {
+        let mut c = sample();
+        assert!(risky_actions(&c).is_empty());
+        c.pages[0].buttons[0].action = Action::Command {
+            command: "del /q C:/x".into(),
+        };
+        c.pages[0].buttons[1].action = Action::Open {
+            target: "https://example.org".into(),
+        };
+        let r = risky_actions(&c);
+        assert_eq!(r.len(), 2);
+        assert!(r[0].contains("commande : del /q"));
+        assert!(r[1].contains("ouvre : https://example.org"));
+    }
+
+    #[test]
+    fn atomic_write_leaves_no_temp_file() {
+        let d = tmp_dir("atomic");
+        write_atomic(&d.join("a.json"), b"1").unwrap();
+        write_atomic(&d.join("a.json"), b"2").unwrap();
+        assert_eq!(std::fs::read(d.join("a.json")).unwrap(), b"2");
+        assert_eq!(std::fs::read_dir(&d).unwrap().count(), 1);
     }
 
     #[test]
