@@ -22,7 +22,7 @@ export interface Connection {
   urls: string[];
   qr: string;
   code: string;
-  codeRegenerated: boolean;
+  locked: boolean;
   devices: { id: string; device: string; lastSeen: number }[];
 }
 

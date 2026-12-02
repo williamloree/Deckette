@@ -30,6 +30,8 @@ pub struct Session {
 struct Stored {
     code: String,
     sessions: Vec<Session>,
+    #[serde(default)]
+    locked: bool,
 }
 
 #[derive(Default, Clone, Copy)]
@@ -44,6 +46,10 @@ pub enum LoginError {
     Wrong,
     /// Seconds left.
     Blocked(u64),
+    /// Global lock: only "Nouveau code" on the PC lifts it.
+    Locked,
+    /// This failure tripped the global lock (code regenerated): save and alert.
+    LockedNow,
 }
 
 pub struct Auth {
@@ -51,9 +57,9 @@ pub struct Auth {
     sessions: Vec<Session>,
     ips: HashMap<IpAddr, IpState>,
     global_fails: VecDeque<Instant>,
-    global_until: Option<Instant>,
-    /// Set when the code was regenerated after too many failures; shown in the editor.
-    pub code_regenerated: bool,
+    /// Too many failures overall: the code was regenerated and new logins are refused until
+    /// the PC owner clicks "Nouveau code". Persisted, so a restart does not lift it.
+    pub locked: bool,
 }
 
 fn new_code() -> String {
@@ -110,8 +116,7 @@ impl Auth {
             sessions: vec![],
             ips: HashMap::new(),
             global_fails: VecDeque::new(),
-            global_until: None,
-            code_regenerated: false,
+            locked: false,
         }
     }
 
@@ -124,6 +129,7 @@ impl Auth {
             .filter(|s| s.code.len() == 5 && s.code.bytes().all(|c| c.is_ascii_digit()))
         {
             a.code = s.code;
+            a.locked = s.locked;
             let now = unix_now();
             a.sessions = s
                 .sessions
@@ -138,6 +144,7 @@ impl Auth {
         let s = Stored {
             code: self.code.clone(),
             sessions: self.sessions.clone(),
+            locked: self.locked,
         };
         write_atomic(
             &dir.join("secret.json"),
@@ -168,8 +175,8 @@ impl Auth {
         if let Some(u) = st.blocked_until.filter(|u| *u > now) {
             return Err(LoginError::Blocked(left(u)));
         }
-        if let Some(u) = self.global_until.filter(|u| *u > now) {
-            return Err(LoginError::Blocked(left(u)));
+        if self.locked {
+            return Err(LoginError::Locked);
         }
         if ct_eq(code.as_bytes(), self.code.as_bytes()) {
             self.ips.remove(&ip);
@@ -217,9 +224,9 @@ impl Auth {
         if self.global_fails.len() >= GLOBAL_MAX {
             // Every guess so far is wasted on the old code; the PC owner reads the new one.
             self.code = new_code();
-            self.code_regenerated = true;
+            self.locked = true;
             self.global_fails.clear();
-            self.global_until = Some(now + HOUR);
+            return Err(LoginError::LockedNow);
         }
         Err(LoginError::Wrong)
     }
@@ -250,9 +257,8 @@ impl Auth {
     pub fn regenerate(&mut self) {
         self.code = new_code();
         self.sessions.clear();
-        self.global_until = None;
         self.global_fails.clear();
-        self.code_regenerated = false;
+        self.locked = false;
     }
 
     pub fn revoke(&mut self, id: &str) {
@@ -327,16 +333,41 @@ mod tests {
             let _ = a.login(ip(i / 2), &bad, "", t0);
         }
         assert_ne!(a.code, old);
-        assert!(a.code_regenerated);
+        assert!(a.locked);
         let new = a.code.clone();
-        assert!(matches!(
-            a.login(ip(200), &new, "", t0),
-            Err(LoginError::Blocked(_))
-        ));
+        assert_eq!(a.login(ip(200), &new, "", t0), Err(LoginError::Locked));
+        // Still locked two hours later: no automatic lift.
+        let later = t0 + Duration::from_secs(7200);
+        assert_eq!(a.login(ip(201), &new, "", later), Err(LoginError::Locked));
         // The PC owner clicks "Nouveau code": lock lifted.
         a.regenerate();
         let c = a.code.clone();
         assert!(a.login(ip(200), &c, "", t0).is_ok());
+    }
+
+    #[test]
+    fn lock_keeps_sessions_and_survives_restart() {
+        let dir =
+            std::env::temp_dir().join(format!("deckette-auth-{}", crate::config::random_id()));
+        let mut a = Auth::fresh();
+        let t0 = Instant::now();
+        let code = a.code.clone();
+        let tok = a.login(ip(1), &code, "", t0).unwrap();
+        let bad = wrong(&a);
+        let mut last = Err(LoginError::Wrong);
+        for i in 0..50u8 {
+            last = a.login(ip(10 + i / 2), &bad, "", t0);
+        }
+        assert_eq!(last, Err(LoginError::LockedNow));
+        // Phones already connected keep working.
+        assert!(a.check(&tok));
+        a.save(&dir).unwrap();
+        let mut b = Auth::load(&dir);
+        assert!(b.locked);
+        assert_eq!(b.code, a.code);
+        assert!(b.check(&tok));
+        let new = b.code.clone();
+        assert_eq!(b.login(ip(99), &new, "", t0), Err(LoginError::Locked));
     }
 
     #[test]

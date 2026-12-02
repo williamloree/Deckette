@@ -36,6 +36,8 @@ pub enum Event {
     Sessions,
     /// The server is restarting on another port.
     Closing,
+    /// Too many failed codes: global lock set, code regenerated.
+    Locked,
 }
 
 pub struct Shared {
@@ -334,11 +336,17 @@ async fn login(
             );
             ([(header::SET_COOKIE, c)], Json(json!({ "ok": true }))).into_response()
         }
-        Err(LoginError::Wrong) => {
-            // The code may have just been regenerated: tell the editor.
-            let _ = s.events.send(Event::Sessions);
+        Err(LoginError::Wrong) => err(StatusCode::UNAUTHORIZED, "Code incorrect"),
+        Err(LoginError::LockedNow) => {
+            // New code and lock must survive a restart.
+            s.save_auth();
+            let _ = s.events.send(Event::Locked);
             err(StatusCode::UNAUTHORIZED, "Code incorrect")
         }
+        Err(LoginError::Locked) => err(
+            StatusCode::LOCKED,
+            "Connexions bloquées après trop d'essais : demande un nouveau code sur le PC",
+        ),
         Err(LoginError::Blocked(secs)) => err(
             StatusCode::TOO_MANY_REQUESTS,
             &format!("Trop d'essais. Réessaie dans {secs} s"),
@@ -492,7 +500,7 @@ async fn ws_loop(s: Arc<Shared>, mut sock: WebSocket, token: String) {
                         break;
                     }
                     Ok(Event::Closing) | Err(broadcast::error::RecvError::Closed) => break,
-                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Ok(Event::Locked) | Err(broadcast::error::RecvError::Lagged(_)) => continue,
                 };
                 if sock.send(msg).await.is_err() { break; }
             }
@@ -677,6 +685,42 @@ mod tests {
         .await;
         assert_eq!(st, StatusCode::TOO_MANY_REQUESTS);
         assert_eq!(body["error"], "Trop d'essais. Réessaie dans 60 s");
+    }
+
+    #[tokio::test]
+    async fn global_lock_is_saved_and_refuses_logins() {
+        let s = shared();
+        let mut ev = s.events.subscribe();
+        let old = lock(&s.auth).code.clone();
+        let bad = format!("{:05}", (old.parse::<u32>().unwrap() + 1) % 100_000);
+        for i in 0..50u8 {
+            let mut r = req(
+                "POST",
+                "/api/login",
+                &format!(r#"{{"code":"{bad}"}}"#),
+                None,
+            );
+            r.extensions_mut()
+                .insert(ConnectInfo(SocketAddr::from(([10, 0, 0, i / 2], 5000))));
+            call(&s, r).await;
+        }
+        assert!(matches!(ev.try_recv(), Ok(Event::Locked)));
+        let saved = Auth::load(&s.dir);
+        assert!(saved.locked);
+        let new = lock(&s.auth).code.clone();
+        assert_ne!(new, old);
+        assert_eq!(saved.code, new);
+        let (st, _, _) = call(
+            &s,
+            req(
+                "POST",
+                "/api/login",
+                &format!(r#"{{"code":"{new}"}}"#),
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(st, StatusCode::LOCKED);
     }
 
     #[tokio::test]

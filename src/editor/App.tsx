@@ -111,9 +111,9 @@ export function App() {
           ))}
         </nav>
       </header>
-      {conn?.codeRegenerated && (
+      {conn?.locked && (
         <div className="bg-red-700 px-6 py-2 text-sm">
-          Trop d'essais de code depuis le réseau : le code a été changé et les connexions sont bloquées une heure. « Nouveau code » (onglet Connexion) lève le blocage.
+          Trop d'essais de code depuis le réseau : le code a été changé et les nouvelles connexions sont bloquées (les téléphones déjà connectés continuent). Seul « Nouveau code » (onglet Connexion) lève le blocage.
         </div>
       )}
       {info.update && (
