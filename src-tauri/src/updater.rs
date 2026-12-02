@@ -35,6 +35,20 @@ pub const REPO: &str = "williamloree/deckette";
 #[cfg_attr(not(windows), allow(dead_code))]
 pub const APP: &str = env!("CARGO_PKG_NAME");
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// Minisign (ed25519) public key of the release signing key, id C475B374EBA8CC62.
+/// The private key lives outside the repo; see docs/signature.md.
+pub const PUBLIC_KEY: &str = "RWRizKjrdLN1xJ+r4S2DbCrWDMN+QqHKpsRaT/phA13Zmr2CUmgVGtDM";
+
+/// Checks a minisign signature (deckette.exe.minisig) of `data` against `public_key`.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn verify(data: &[u8], signature: &str, public_key: &str) -> Result<(), String> {
+    let pk = minisign_verify::PublicKey::from_base64(public_key)
+        .map_err(|e| format!("public key: {e}"))?;
+    let sig = minisign_verify::Signature::decode(signature)
+        .map_err(|e| format!("invalid signature file: {e}"))?;
+    pk.verify(data, &sig, false)
+        .map_err(|e| format!("signature rejected ({e}): update refused"))
+}
 
 #[cfg(windows)]
 fn wide(s: &str) -> Vec<u16> {
@@ -214,10 +228,16 @@ pub fn check_and_install(manual: bool) -> Result<Outcome, String> {
         .take(64)
         .collect::<String>()
         .to_lowercase();
+    let sig_url = asset(&format!("{exe_name}.minisig")).ok_or(format!(
+        "{exe_name}.minisig missing from release: update refused"
+    ))?;
+    let sig = String::from_utf8_lossy(&get(&sig_url, MAX_TEXT)?).into_owned();
     let exe = get(&exe_url, MAX_EXE)?;
     if sha256_hex(&exe) != expected {
         return Err("SHA-256 mismatch: download rejected".into());
     }
+    // The SHA-256 only guards against corruption; the signature proves the exe is ours.
+    verify(&exe, &sig, PUBLIC_KEY)?;
     let cur = std::env::current_exe().map_err(|e| e.to_string())?;
     let new = cur.with_extension("exe.new");
     let old = cur.with_extension("exe.old");
@@ -301,6 +321,37 @@ mod tests {
         assert_eq!(tag_if_newer(br#"{"tag_name":"v0.0.1"}"#).unwrap(), None);
         assert!(tag_if_newer(b"{}").is_err());
     }
+    fn keypair() -> (String, minisign::SecretKey) {
+        let kp = minisign::KeyPair::generate_unencrypted_keypair().unwrap();
+        (kp.pk.to_base64(), kp.sk)
+    }
+
+    fn sign(sk: &minisign::SecretKey, data: &[u8]) -> String {
+        minisign::sign(None, sk, std::io::Cursor::new(data), None, None)
+            .unwrap()
+            .into_string()
+    }
+
+    #[test]
+    fn signatures() {
+        let exe = b"MZ fake deckette.exe".to_vec();
+        let (pk, sk) = keypair();
+        let sig = sign(&sk, &exe);
+        assert!(verify(&exe, &sig, &pk).is_ok());
+        // One byte changed.
+        let mut bad = exe.clone();
+        bad[3] ^= 1;
+        assert!(verify(&bad, &sig, &pk).is_err());
+        // Signed by another key.
+        let (_, other) = keypair();
+        assert!(verify(&exe, &sign(&other, &exe), &pk).is_err());
+        // Missing or garbage signature.
+        assert!(verify(&exe, "", &pk).is_err());
+        // The embedded key is a valid minisign key and refuses a foreign signature.
+        assert!(verify(&exe, &sig, PUBLIC_KEY).is_err());
+        assert!(minisign_verify::PublicKey::from_base64(PUBLIC_KEY).is_ok());
+    }
+
     #[test]
     #[cfg(windows)]
     fn sha() {
@@ -309,6 +360,17 @@ mod tests {
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
     }
+    /// Checks a real release file against the embedded key:
+    /// DECKETTE_EXE=deckette.exe cargo test signed_file -- --ignored  (reads deckette.exe.minisig)
+    #[test]
+    #[ignore]
+    fn signed_file() {
+        let exe = std::env::var("DECKETTE_EXE").unwrap();
+        let data = std::fs::read(&exe).unwrap();
+        let sig = std::fs::read_to_string(format!("{exe}.minisig")).unwrap();
+        verify(&data, &sig, PUBLIC_KEY).unwrap();
+    }
+
     /// Network: cargo test http -- --ignored
     #[test]
     #[ignore]
