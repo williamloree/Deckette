@@ -1,0 +1,178 @@
+# Build et release. Sur main, si la version de src-tauri/Cargo.toml n'a pas de release :
+# CI sur les trois systèmes, puis deckette.exe signé (Windows), .dmg (macOS), .AppImage et .deb (Linux),
+# chacun avec son SHA-256, publiés dans une release vX.Y.Z.
+# Publier une version : augmenter `version` dans src-tauri/Cargo.toml et pousser sur main.
+name: Build et release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      new: ${{ steps.v.outputs.new }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Version et release existante
+        id: v
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DECKETTE_SIGNING_KEY: ${{ secrets.DECKETTE_SIGNING_KEY }}
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' src-tauri/Cargo.toml | head -n 1)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if gh release view "v$version" > /dev/null 2>&1; then
+            echo "new=false" >> "$GITHUB_OUTPUT"
+            echo "La release v$version existe déjà : rien à publier."
+          else
+            echo "new=true" >> "$GITHUB_OUTPUT"
+            if [ -z "$DECKETTE_SIGNING_KEY" ]; then
+              echo "::error::Secret DECKETTE_SIGNING_KEY absent : sans signature, les installations Windows refuseraient la mise à jour. Voir docs/signature.md."
+              exit 1
+            fi
+          fi
+
+  windows:
+    needs: [ci, version]
+    if: needs.version.outputs.new == 'true'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: lts/*
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - run: pnpm install --frozen-lockfile
+
+      - name: Compilation (exe portable)
+        run: pnpm tauri build --no-bundle
+
+      - name: Empreinte et signature (minisign)
+        shell: pwsh
+        env:
+          DECKETTE_SIGNING_KEY: ${{ secrets.DECKETTE_SIGNING_KEY }}
+        run: |
+          Copy-Item src-tauri/target/release/deckette.exe deckette.exe
+          $hash = (Get-FileHash deckette.exe -Algorithm SHA256).Hash.ToLower()
+          [IO.File]::WriteAllText("deckette.exe.sha256", "$hash  deckette.exe`n")
+          cargo install rsign2 --locked --version 0.6.7
+          $key = Join-Path $env:RUNNER_TEMP 'deckette.key'
+          [IO.File]::WriteAllText($key, $env:DECKETTE_SIGNING_KEY)
+          rsign sign -W -s $key -x deckette.exe.minisig deckette.exe
+          Remove-Item $key
+          rsign verify -P RWRizKjrdLN1xJ+r4S2DbCrWDMN+QqHKpsRaT/phA13Zmr2CUmgVGtDM -x deckette.exe.minisig deckette.exe
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows
+          path: |
+            deckette.exe
+            deckette.exe.sha256
+            deckette.exe.minisig
+
+  macos:
+    needs: [ci, version]
+    if: needs.version.outputs.new == 'true'
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: lts/*
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - run: pnpm install --frozen-lockfile
+
+      - name: Compilation (.dmg)
+        run: pnpm tauri build --bundles dmg
+
+      - name: Empreintes
+        run: |
+          mkdir out
+          cp src-tauri/target/release/bundle/dmg/*.dmg out/
+          cd out
+          for f in *.dmg; do shasum -a 256 "$f" > "$f.sha256"; done
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: macos
+          path: out/*
+
+  linux:
+    needs: [ci, version]
+    if: needs.version.outputs.new == 'true'
+    runs-on: ubuntu-22.04
+    env:
+      APPIMAGE_EXTRACT_AND_RUN: "1"
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Bibliothèques Linux (WebKitGTK, zone de notification, saisie X11)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxkbcommon-dev libxdo-dev
+
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: lts/*
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - run: pnpm install --frozen-lockfile
+
+      - name: Compilation (.AppImage et .deb)
+        run: pnpm tauri build --bundles appimage,deb
+
+      - name: Empreintes
+        run: |
+          mkdir out
+          cp src-tauri/target/release/bundle/appimage/*.AppImage src-tauri/target/release/bundle/deb/*.deb out/
+          cd out
+          for f in *.AppImage *.deb; do sha256sum "$f" > "$f.sha256"; done
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux
+          path: out/*
+
+  release:
+    needs: [version, windows, macos, linux]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist-release
+          merge-multiple: true
+
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          tag="v${{ needs.version.outputs.version }}"
+          ls -l dist-release
+          gh release create "$tag" dist-release/* \
+            --target "$GITHUB_SHA" --title "Deckette $tag" --generate-notes

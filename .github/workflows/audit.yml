@@ -1,0 +1,36 @@
+# Audit des dépendances, chaque lundi et à chaque changement de lockfile.
+name: Audit de sécurité
+
+on:
+  schedule:
+    - cron: "0 6 * * 1"
+  push:
+    branches: [main]
+    paths: ["**/Cargo.lock", "**/pnpm-lock.yaml"]
+  pull_request:
+    paths: ["**/Cargo.lock", "**/pnpm-lock.yaml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  rust:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: src-tauri
+    steps:
+      - uses: actions/checkout@v7
+      - uses: taiki-e/install-action@cargo-audit
+      - run: cargo audit
+
+  node:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: lts/*
+      - run: pnpm audit --audit-level high
